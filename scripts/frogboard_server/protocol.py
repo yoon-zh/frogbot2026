@@ -20,15 +20,23 @@ Downlink frame (one per UART idle gap, newline terminated):
 import json
 import os
 
+try:
+    import yaml
+except ImportError:
+    yaml = None
+
 def _load_config():
     config_path = os.environ.get(
         "FROGBOARD_CONFIG",
-        os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json"),
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.yaml"),
     )
     if os.path.exists(config_path):
         try:
             with open(config_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
+                if yaml is not None:
+                    data = yaml.safe_load(f)
+                else:
+                    data = json.load(f)
                 if isinstance(data, dict):
                     return data
         except Exception:

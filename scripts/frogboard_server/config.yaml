@@ -1,0 +1,65 @@
+# ==============================================================================
+# FrogBoard Server Configuration
+# ==============================================================================
+
+# Protocol constants for STM32 firmware serial protocol
+protocol:
+  # Downlink enable codes (drive_control.h):
+  # 0 = EN_DISABLE: falling edge -> active-brake and disarm (serial source only)
+  # 1 = EN_NORMAL: no arming action (what ROS sends, cannot arm the robot)
+  # 2 = EN_ARM: arm request pulse, honoured when commanded speed is ~0, robot is disarmed, serial source selected, no e-stop latched
+  EN_DISABLE: 0
+  EN_NORMAL: 1
+  EN_ARM: 2
+
+  # Timing window durations (seconds)
+  ARM_WINDOW_S: 0.5            # how long an Enable press keeps being re-sent
+  DISABLE_WINDOW_S: 0.5        # how long a Disable press keeps being re-sent
+  CHASSIS_SYNC_GRACE_S: 0.5    # Grace after arm window before telemetry saying "disabled" is believed
+
+  # Firmware control modes (telemetry field 17 / index 16)
+  CTRL_MODE_SERIAL: 0          # Serial control active
+  CTRL_MODE_JOYSTICK: 1        # PS2 joystick mode
+  CTRL_MODE_DISABLED: 2        # Motors disabled / braking
+
+# Teleoperation server and serial proxy settings
+server:
+  # Serial port configuration
+  REAL_SERIAL_PORT: "/dev/serial_twistctl" # Physical STM32 serial device
+  VIRTUAL_SERIAL_TX: "/tmp/virtual_twist_tx" # PTY where ROS writes cmd_vel
+  VIRTUAL_SERIAL_RX: "/tmp/virtual_twist_rx" # PTY where ROS reads telemetry
+  BAUDRATE: 115200
+  SERIAL_TIMEOUT_S: 0.01   # Non-blocking read timeout (seconds)
+  SERIAL_RETRY_DELAY_S: 1.0 # Delay before reconnecting to serial port (seconds)
+
+  # WebSocket server network configuration
+  WS_HOST: "192.168.100.100" # Listen address IP
+  WS_PORT: 9090 # Listen port
+  SSL_CERT_FILE: "/home/badger/frogboard-cert/fullchain.cer" # website certificate file path
+  SSL_KEY_FILE: "/home/badger/frogboard-cert/robotfrogboard.yoonzh.com.key" # website certificate key file path
+  MAX_CLIENTS: 8 # maximum number of concurrent client connections
+
+  # Phone control & timing parameters (in seconds)
+  PHONE_ACTIVE_TIMEOUT_S: 0.5  # Joystick considered idle after this long without a message
+  PHONE_SEND_PERIOD_S: 0.05    # How often send telemetry to phone (default 0.05 s = 20 Hz)
+  IDLE_SEND_PERIOD_S: 0.1      # heartbeat to feed STM32 watchdog (default 0.1 s = 10 Hz)
+  MIN_TX_GAP_S: 0.04           # Minimum spacing between UART frames for idle gap framing
+  STATUS_PRINT_PERIOD_S: 1.0   # Diagnostic summary log rate
+
+  # Buffer and telemetry parsing
+  PTY_READ_BYTES: 1024         # Read chunk size for PTY masters (bytes)
+  SELECT_TIMEOUT_S: 0.05       # Polling timeout for select.select (seconds)
+  SERIAL_BUFFER_MAX_BYTES: 8192 # Serial buffer guard limit before newline check (bytes)
+  MIN_TELEMETRY_FIELDS: 16     # Minimum CSV tokens to treat line as telemetry
+  MISC_PRINT_PERIOD_S: 1.0     # Rate limit for non-telemetry line logging (seconds)
+  ERROR_SLEEP_S: 0.1           # Sleep delay upon exception in proxy loop (seconds)
+
+  # System integration
+  ROS_SETUP_SCRIPT: "/opt/ros/humble/setup.bash"
+  MODE_MONITOR_PERIOD_S: 2.0   # Active launch mode detection poll interval
+
+  # Telemetry control mode display mapping
+  CTRL_MODE_NAMES:
+    0: "serial"
+    1: "joystick"
+    2: "disabled"

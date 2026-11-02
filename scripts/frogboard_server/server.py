@@ -16,17 +16,25 @@ import ssl
 import traceback
 import fcntl
 
+try:
+    import yaml
+except ImportError:
+    yaml = None
+
 import protocol
 
 def _load_config():
     config_path = os.environ.get(
         "FROGBOARD_CONFIG",
-        os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json"),
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.yaml"),
     )
     if os.path.exists(config_path):
         try:
             with open(config_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
+                if yaml is not None:
+                    data = yaml.safe_load(f)
+                else:
+                    data = json.load(f)
                 if isinstance(data, dict):
                     return data
         except Exception as e:
@@ -77,11 +85,11 @@ active_subscriptions = {}
 phone_state = protocol.PhoneControlState()  # enable button -> en=0/1/2 codes
 chassis_ctrl_mode = None                    # last ctrl_mode reported by the STM32
 
-PHONE_ACTIVE_TIMEOUT_S = float(_get_config_value("PHONE_ACTIVE_TIMEOUT_S", 0.5))   # joystick considered idle after this long without a message
-PHONE_SEND_PERIOD_S = float(_get_config_value("PHONE_SEND_PERIOD_S", 0.05))       # 20 Hz while the phone joystick is active
-IDLE_SEND_PERIOD_S = float(_get_config_value("IDLE_SEND_PERIOD_S", 0.1))         # 10 Hz heartbeat (STM32 serial timeout is 250 ms)
-MIN_TX_GAP_S = float(_get_config_value("MIN_TX_GAP_S", 0.04))                    # the STM32 frames commands by UART idle gap: never send closer than this
-STATUS_PRINT_PERIOD_S = float(_get_config_value("STATUS_PRINT_PERIOD_S", 1.0))    # diagnostic summary rate
+PHONE_ACTIVE_TIMEOUT_S = float(_get_config_value("PHONE_ACTIVE_TIMEOUT_S", 0.5)) # joystick considered idle after this long without a message
+PHONE_SEND_PERIOD_S = float(_get_config_value("PHONE_SEND_PERIOD_S", 0.05)) # 20 Hz while the phone joystick is active
+IDLE_SEND_PERIOD_S = float(_get_config_value("IDLE_SEND_PERIOD_S", 0.1)) # 10 Hz heartbeat (STM32 serial timeout is 250 ms)
+MIN_TX_GAP_S = float(_get_config_value("MIN_TX_GAP_S", 0.04)) # the STM32 frames commands by UART idle gap: never send closer than this
+STATUS_PRINT_PERIOD_S = float(_get_config_value("STATUS_PRINT_PERIOD_S", 1.0)) # diagnostic summary rate
 PTY_READ_BYTES = int(_get_config_value("PTY_READ_BYTES", 1024))
 SELECT_TIMEOUT_S = float(_get_config_value("SELECT_TIMEOUT_S", 0.05))
 SERIAL_BUFFER_MAX_BYTES = int(_get_config_value("SERIAL_BUFFER_MAX_BYTES", 8192))
