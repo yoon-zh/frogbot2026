@@ -1,0 +1,45 @@
+{
+  "protocol": {
+    "EN_DISABLE": 0,
+    "EN_NORMAL": 1,
+    "EN_ARM": 2,
+    "ARM_WINDOW_S": 0.5,
+    "DISABLE_WINDOW_S": 0.5,
+    "CHASSIS_SYNC_GRACE_S": 0.5,
+    "CTRL_MODE_SERIAL": 0,
+    "CTRL_MODE_JOYSTICK": 1,
+    "CTRL_MODE_DISABLED": 2
+  },
+  "server": {
+    "REAL_SERIAL_PORT": "/dev/serial_twistctl",
+    "VIRTUAL_SERIAL_TX": "/tmp/virtual_twist_tx",
+    "VIRTUAL_SERIAL_RX": "/tmp/virtual_twist_rx",
+    "BAUDRATE": 115200,
+    "SERIAL_TIMEOUT_S": 0.01,
+    "SERIAL_RETRY_DELAY_S": 1.0,
+    "WS_HOST": "192.168.100.100",
+    "WS_PORT": 9090,
+    "SSL_CERT_FILE": "/home/badger/frogboard-cert/fullchain.cer",
+    "SSL_KEY_FILE": "/home/badger/frogboard-cert/robotfrogboard.yoonzh.com.key",
+    "MAX_CLIENTS": 8,
+    "PHONE_ACTIVE_TIMEOUT_S": 0.5,
+    "PHONE_SEND_PERIOD_S": 0.05,
+    "IDLE_SEND_PERIOD_S": 0.1,
+    "MIN_TX_GAP_S": 0.04,
+    "STATUS_PRINT_PERIOD_S": 1.0,
+    "PTY_READ_BYTES": 1024,
+    "SELECT_TIMEOUT_S": 0.05,
+    "SERIAL_BUFFER_MAX_BYTES": 8192,
+    "MIN_TELEMETRY_FIELDS": 16,
+    "MISC_PRINT_PERIOD_S": 1.0,
+    "ERROR_SLEEP_S": 0.1,
+    "ROS_SETUP_SCRIPT": "/opt/ros/humble/setup.bash",
+    "MODE_MONITOR_PERIOD_S": 2.0,
+    "CTRL_MODE_NAMES": {
+      "0": "serial",
+      "1": "joystick",
+      "2": "disabled"
+    }
+  }
+}
+

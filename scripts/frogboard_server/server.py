@@ -18,10 +18,54 @@ import fcntl
 
 import protocol
 
-REAL_SERIAL_PORT = "/dev/serial_twistctl"
-VIRTUAL_SERIAL_TX = "/tmp/virtual_twist_tx"
-VIRTUAL_SERIAL_RX = "/tmp/virtual_twist_rx"
-BAUDRATE = 115200
+def _load_config():
+    config_path = os.environ.get(
+        "FROGBOARD_CONFIG",
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json"),
+    )
+    if os.path.exists(config_path):
+        try:
+            with open(config_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+        except Exception as e:
+            print(f"[WARN] Failed to load config from {config_path}: {e}")
+    return {}
+
+_CONFIG = _load_config()
+_SERVER_CONFIG = _CONFIG.get("server", {}) if isinstance(_CONFIG.get("server"), dict) else {}
+
+def _get_config_value(key, default):
+    val = None
+    if key in _SERVER_CONFIG:
+        val = _SERVER_CONFIG[key]
+    elif key in _CONFIG:
+        val = _CONFIG[key]
+
+    if val is None:
+        return default
+    if isinstance(default, (int, float, str, bool)) and not isinstance(default, bool):
+        try:
+            return type(default)(val)
+        except (ValueError, TypeError):
+            return default
+    if isinstance(default, bool):
+        return bool(val)
+    return val
+
+REAL_SERIAL_PORT = str(_get_config_value("REAL_SERIAL_PORT", "/dev/serial_twistctl"))
+VIRTUAL_SERIAL_TX = str(_get_config_value("VIRTUAL_SERIAL_TX", "/tmp/virtual_twist_tx"))
+VIRTUAL_SERIAL_RX = str(_get_config_value("VIRTUAL_SERIAL_RX", "/tmp/virtual_twist_rx"))
+BAUDRATE = int(_get_config_value("BAUDRATE", 115200))
+SERIAL_TIMEOUT_S = float(_get_config_value("SERIAL_TIMEOUT_S", 0.01))
+SERIAL_RETRY_DELAY_S = float(_get_config_value("SERIAL_RETRY_DELAY_S", 1.0))
+
+WS_HOST = str(_get_config_value("WS_HOST", "192.168.100.100"))
+WS_PORT = int(_get_config_value("WS_PORT", 9090))
+SSL_CERT_FILE = str(_get_config_value("SSL_CERT_FILE", "/home/badger/frogboard-cert/fullchain.cer"))
+SSL_KEY_FILE = str(_get_config_value("SSL_KEY_FILE", "/home/badger/frogboard-cert/robotfrogboard.yoonzh.com.key"))
+MAX_CLIENTS = int(_get_config_value("MAX_CLIENTS", 8))
 
 connected_clients = set()
 ps2_connected = False
@@ -33,17 +77,32 @@ active_subscriptions = {}
 phone_state = protocol.PhoneControlState()  # enable button -> en=0/1/2 codes
 chassis_ctrl_mode = None                    # last ctrl_mode reported by the STM32
 
-PHONE_ACTIVE_TIMEOUT_S = 0.5   # joystick considered idle after this long without a message
-PHONE_SEND_PERIOD_S = 0.05     # 20 Hz while the phone joystick is active
-IDLE_SEND_PERIOD_S = 0.1       # 10 Hz heartbeat (STM32 serial timeout is 250 ms)
-MIN_TX_GAP_S = 0.04            # the STM32 frames commands by UART idle gap: never send closer than this
-STATUS_PRINT_PERIOD_S = 1.0    # diagnostic summary rate
+PHONE_ACTIVE_TIMEOUT_S = float(_get_config_value("PHONE_ACTIVE_TIMEOUT_S", 0.5))   # joystick considered idle after this long without a message
+PHONE_SEND_PERIOD_S = float(_get_config_value("PHONE_SEND_PERIOD_S", 0.05))       # 20 Hz while the phone joystick is active
+IDLE_SEND_PERIOD_S = float(_get_config_value("IDLE_SEND_PERIOD_S", 0.1))         # 10 Hz heartbeat (STM32 serial timeout is 250 ms)
+MIN_TX_GAP_S = float(_get_config_value("MIN_TX_GAP_S", 0.04))                    # the STM32 frames commands by UART idle gap: never send closer than this
+STATUS_PRINT_PERIOD_S = float(_get_config_value("STATUS_PRINT_PERIOD_S", 1.0))    # diagnostic summary rate
+PTY_READ_BYTES = int(_get_config_value("PTY_READ_BYTES", 1024))
+SELECT_TIMEOUT_S = float(_get_config_value("SELECT_TIMEOUT_S", 0.05))
+SERIAL_BUFFER_MAX_BYTES = int(_get_config_value("SERIAL_BUFFER_MAX_BYTES", 8192))
+MIN_TELEMETRY_FIELDS = int(_get_config_value("MIN_TELEMETRY_FIELDS", 16))
+MISC_PRINT_PERIOD_S = float(_get_config_value("MISC_PRINT_PERIOD_S", 1.0))
+ERROR_SLEEP_S = float(_get_config_value("ERROR_SLEEP_S", 0.1))
+
+ROS_SETUP_SCRIPT = str(_get_config_value("ROS_SETUP_SCRIPT", "/opt/ros/humble/setup.bash"))
+MODE_MONITOR_PERIOD_S = float(_get_config_value("MODE_MONITOR_PERIOD_S", 2.0))
+
 ZERO_DISABLE_CMD = protocol.format_command(0.0, 0.0, protocol.EN_DISABLE)
 IDLE_NORMAL_CMD = protocol.format_command(0.0, 0.0, protocol.EN_NORMAL)
 
 # Telemetry field 17 (index 16) reported by the STM32 firmware (see Serial_Output in main.c):
 #   0 = serial control active, 1 = PS2 joystick mode, 2 = motors disabled / braking
-CTRL_MODE_NAMES = {0: "serial", 1: "joystick", 2: "disabled"}
+_DEFAULT_CTRL_MODE_NAMES = {0: "serial", 1: "joystick", 2: "disabled"}
+_raw_ctrl_mode_names = _get_config_value("CTRL_MODE_NAMES", _DEFAULT_CTRL_MODE_NAMES)
+if isinstance(_raw_ctrl_mode_names, dict):
+    CTRL_MODE_NAMES = {int(k): str(v) for k, v in _raw_ctrl_mode_names.items()}
+else:
+    CTRL_MODE_NAMES = dict(_DEFAULT_CTRL_MODE_NAMES)
 
 def create_pty(path):
     master, slave = pty.openpty()
@@ -63,17 +122,17 @@ def open_real_serial():
     """Block until the real STM32 serial port can be opened."""
     while True:
         try:
-            ser = serial.Serial(REAL_SERIAL_PORT, BAUDRATE, timeout=0.01)
+            ser = serial.Serial(REAL_SERIAL_PORT, BAUDRATE, timeout=SERIAL_TIMEOUT_S)
             print(f"Opened real serial port {REAL_SERIAL_PORT} @ {BAUDRATE}")
             return ser
         except Exception as e:
             print(f"Waiting for real serial port {REAL_SERIAL_PORT}: {e}")
-            time.sleep(1.0)
+            time.sleep(SERIAL_RETRY_DELAY_S)
 
 def read_pty(fd):
     """Non-blocking read from a PTY master. Returns b'' if nothing/EIO."""
     try:
-        data = os.read(fd, 1024)
+        data = os.read(fd, PTY_READ_BYTES)
     except OSError:
         # BlockingIOError (nothing to read) or EIO (peer closed); avoid busy-looping
         time.sleep(0.01)
@@ -123,7 +182,7 @@ def serial_proxy_thread(loop):
 
     while True:
         try:
-            r, _, _ = select.select([master_tx, ser.fileno()], [], [], 0.05)
+            r, _, _ = select.select([master_tx, ser.fileno()], [], [], SELECT_TIMEOUT_S)
             now = time.time()
             # Joystick traffic, or an Enable/Disable press still being (re)sent
             phone_active = ((now - last_phone_cmd_time <= PHONE_ACTIVE_TIMEOUT_S)
@@ -142,7 +201,7 @@ def serial_proxy_thread(loop):
                         pass
 
                     serial_buffer += data
-                    if len(serial_buffer) > 8192 and b"\n" not in serial_buffer:
+                    if len(serial_buffer) > SERIAL_BUFFER_MAX_BYTES and b"\n" not in serial_buffer:
                         serial_buffer = b""  # garbage guard
                     while b"\n" in serial_buffer:
                         line, serial_buffer = serial_buffer.split(b"\n", 1)
@@ -150,7 +209,7 @@ def serial_proxy_thread(loop):
                         if not text:
                             continue
                         parts = text.split(",")
-                        if len(parts) >= 16 and not text.startswith("Received"):
+                        if len(parts) >= MIN_TELEMETRY_FIELDS and not text.startswith("Received"):
                             # Telemetry CSV: 16 floats + ctrl_mode + ps2_key [+ ps2_connected]
                             telemetry_count += 1
                             last_fields = len(parts)
@@ -179,7 +238,7 @@ def serial_proxy_thread(loop):
                             # Firmware echoes every UART frame it receives: "Received: <frame>"
                             echo_count += 1
                             last_echo = text
-                        elif now - last_misc_print > 1.0:
+                        elif now - last_misc_print > MISC_PRINT_PERIOD_S:
                             print(f"[STM32] non-telemetry line: {text[:120]!r}")
                             last_misc_print = now
 
@@ -243,18 +302,18 @@ def serial_proxy_thread(loop):
                 ser.close()
             except Exception:
                 pass
-            time.sleep(1.0)
+            time.sleep(SERIAL_RETRY_DELAY_S)
             ser = open_real_serial()
             serial_buffer = b""
         except Exception as e:
             # Never let one bad iteration kill the control thread
             print(f"ERROR in serial_proxy_thread loop: {e}")
             traceback.print_exc()
-            time.sleep(0.1)
+            time.sleep(ERROR_SLEEP_S)
 
 async def handle_websocket(websocket, path=None):
     global connected_clients, phone_vcx, phone_wc, last_phone_cmd_time
-    if len(connected_clients) >= 8:
+    if len(connected_clients) >= MAX_CLIENTS:
         await websocket.close(1008, "Max connections reached")
         return
     
@@ -346,7 +405,7 @@ async def run_make_command(target):
 async def run_ros2_topic_echo(websocket, topic):
     process = None
     try:
-        cmd = f"source /opt/ros/humble/setup.bash && ros2 topic echo {topic}"
+        cmd = f"source {ROS_SETUP_SCRIPT} && ros2 topic echo {topic}"
         process = await asyncio.create_subprocess_exec(
             "bash", "-c", cmd,
             stdout=asyncio.subprocess.PIPE,
@@ -394,7 +453,7 @@ async def monitor_active_mode():
         except Exception:
             pass
         
-        await asyncio.sleep(2.0)
+        await asyncio.sleep(MODE_MONITOR_PERIOD_S)
 
 async def close_all_connections():
     for ws in list(connected_clients):
@@ -418,20 +477,17 @@ async def main():
 
     ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ssl_context.load_cert_chain(
-        certfile="/home/badger/frogboard-cert/fullchain.cer",
-        keyfile="/home/badger/frogboard-cert/robotfrogboard.yoonzh.com.key"
+        certfile=SSL_CERT_FILE,
+        keyfile=SSL_KEY_FILE
     )
 
     async with websockets.serve(
         handle_websocket, 
-        "192.168.100.100",
-        # "192.168.100.102", # updated 2026/10/19
-        # "100.79.128.21",
-        9090, 
+        WS_HOST, 
+        WS_PORT, 
         ssl=ssl_context
     ):
-        print("FrogBoard Server started at wss://192.168.100.100:9090")
-        # print("FrogBoard Server started at wss://100.79.128.21:9090")
+        print(f"FrogBoard Server started at wss://{WS_HOST}:{WS_PORT}")
         
         await asyncio.Future()
 

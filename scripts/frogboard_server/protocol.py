@@ -17,19 +17,58 @@ Downlink frame (one per UART idle gap, newline terminated):
                    so one dropped UART frame cannot lose the request.
 """
 
-EN_DISABLE = 0
-EN_NORMAL = 1
-EN_ARM = 2
+import json
+import os
+
+def _load_config():
+    config_path = os.environ.get(
+        "FROGBOARD_CONFIG",
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json"),
+    )
+    if os.path.exists(config_path):
+        try:
+            with open(config_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+        except Exception:
+            pass
+    return {}
+
+_CONFIG = _load_config()
+_PROTO_CONFIG = _CONFIG.get("protocol", {}) if isinstance(_CONFIG.get("protocol"), dict) else {}
+
+def _get_config_value(key, default):
+    val = None
+    if key in _PROTO_CONFIG:
+        val = _PROTO_CONFIG[key]
+    elif key in _CONFIG:
+        val = _CONFIG[key]
+
+    if val is None:
+        return default
+    if isinstance(default, (int, float, str, bool)) and not isinstance(default, bool):
+        try:
+            return type(default)(val)
+        except (ValueError, TypeError):
+            return default
+    if isinstance(default, bool):
+        return bool(val)
+    return val
+
+EN_DISABLE = int(_get_config_value("EN_DISABLE", 0))
+EN_NORMAL = int(_get_config_value("EN_NORMAL", 1))
+EN_ARM = int(_get_config_value("EN_ARM", 2))
 
 # How long an Enable / Disable press keeps being re-sent at the phone rate.
-ARM_WINDOW_S = 0.5
-DISABLE_WINDOW_S = 0.5
+ARM_WINDOW_S = float(_get_config_value("ARM_WINDOW_S", 0.5))
+DISABLE_WINDOW_S = float(_get_config_value("DISABLE_WINDOW_S", 0.5))
 # Grace after the arm window before telemetry saying "disabled" is believed.
-CHASSIS_SYNC_GRACE_S = 0.5
+CHASSIS_SYNC_GRACE_S = float(_get_config_value("CHASSIS_SYNC_GRACE_S", 0.5))
 
-CTRL_MODE_SERIAL = 0
-CTRL_MODE_JOYSTICK = 1
-CTRL_MODE_DISABLED = 2
+CTRL_MODE_SERIAL = int(_get_config_value("CTRL_MODE_SERIAL", 0))
+CTRL_MODE_JOYSTICK = int(_get_config_value("CTRL_MODE_JOYSTICK", 1))
+CTRL_MODE_DISABLED = int(_get_config_value("CTRL_MODE_DISABLED", 2))
 
 
 def format_command(vcx, wc, en):
