@@ -1,6 +1,6 @@
 # XJTLU Autonomous Vehicle Documentation Index
 
-> Last updated: 2026-11-05
+> Last updated: 2026-12-08
 
 ## Core Documentation
 
@@ -30,6 +30,7 @@
 Found in `devlog/YYYY-MM.md`.
 
 Latest updates: 
+- [December 2026 Devlog (Remove Tailscale Hard Requirement for ROS 2 Launch)](devlog/2026-12.md)
 - [November 2026 Devlog (Beautify documentation)](devlog/2026-11.md)
 - [October 2026 Devlog (Frogboard Teleoperation & WebRTC Streaming)](devlog/2026-10.md)
 
