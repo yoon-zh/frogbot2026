@@ -82,5 +82,22 @@ class PhoneControlStateTests(unittest.TestCase):
         self.assertTrue(s.enabled)
 
 
+class ConfigFallbackTests(unittest.TestCase):
+    def test_get_config_value_fallback(self):
+        self.assertEqual(p._get_config_value("NON_EXISTENT_KEY", 123), 123)
+        self.assertEqual(p._get_config_value("NON_EXISTENT_STR", "default_str"), "default_str")
+
+    def test_protocol_constants_have_defaults(self):
+        self.assertEqual(p.EN_DISABLE, 0)
+        self.assertEqual(p.EN_NORMAL, 1)
+        self.assertEqual(p.EN_ARM, 2)
+        self.assertEqual(p.ARM_WINDOW_S, 0.5)
+        self.assertEqual(p.DISABLE_WINDOW_S, 0.5)
+        self.assertEqual(p.CHASSIS_SYNC_GRACE_S, 0.5)
+        self.assertEqual(p.CTRL_MODE_SERIAL, 0)
+        self.assertEqual(p.CTRL_MODE_JOYSTICK, 1)
+        self.assertEqual(p.CTRL_MODE_DISABLED, 2)
+
+
 if __name__ == "__main__":
     unittest.main()
