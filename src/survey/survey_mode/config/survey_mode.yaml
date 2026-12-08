@@ -56,3 +56,24 @@
 
     # The radius (in meters) around a chosen target region center. The robot will consistently pick goals within this region until it arrives.
     target_region_radius: 0.5
+
+    # Automatically save the 2D/3D indoor map bundle when survey finishes without matching an existing database map.
+    save_new_map: true
+
+    # Whether to also save a new map bundle even when an existing map in the database was matched.
+    save_map_on_match: false
+
+    # Prefix used when generating new map bundle directory names (<prefix>_YYYYMMDD_HHMMSS).
+    map_name_prefix: 'survey'
+
+    # Path to the mapping session save wrapper script used to store 2D, 3D, calibration, and Scan Context artifacts.
+    save_map_script: '~/frogbot2026/scripts/save_mapping_session.sh'
+
+    # Settle time (in seconds) after returning home before running the stationary check and saving maps.
+    pre_save_settle_delay: 2.5
+
+    # Maximum time (in seconds) allowed for the map-saving script subprocess to complete.
+    save_map_timeout: 180.0
+
+    # Maximum consecutive failed attempts to return to (0, 0) before proceeding to save the map and shut down.
+    max_return_home_retries: 5

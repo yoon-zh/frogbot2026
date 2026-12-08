@@ -8,8 +8,12 @@ from nav_msgs.msg import OccupancyGrid
 from interface.srv import GlobalRelocalize
 import math
 import random
+import re
+import subprocess
 import sys
 import os
+import threading
+from pathlib import Path
 import numpy as np
 from datetime import datetime
 from action_msgs.msg import GoalStatus
@@ -17,6 +21,65 @@ import tf2_ros
 from tf2_ros import LookupException, ConnectivityException, ExtrapolationException
 from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
 from sklearn.cluster import DBSCAN
+
+
+def resolve_runtime_root_from_db(
+    map_database_dir: str,
+    env_runtime_root: str | None = None,
+) -> Path:
+    """Resolve runtime-data root from the indoor map database directory."""
+    db_path = Path(map_database_dir).expanduser().resolve()
+    if len(db_path.parts) >= 2 and db_path.parts[-2:] == ('maps', 'indoor'):
+        return db_path.parents[1]
+    if env_runtime_root:
+        return Path(env_runtime_root).expanduser().resolve()
+    return (Path.home() / 'frogbot2026' / 'runtime-data').resolve()
+
+
+def resolve_save_script_path(
+    configured_script: str,
+    module_file: str = __file__,
+) -> Path | None:
+    """Locate save_mapping_session.sh from configured path, repo ancestors, or cwd."""
+    candidates: list[Path] = []
+    if configured_script:
+        candidates.append(Path(configured_script).expanduser())
+    module_path = Path(module_file).resolve()
+    for parent in module_path.parents:
+        candidates.append(parent / 'scripts' / 'save_mapping_session.sh')
+    candidates.append(Path.cwd() / 'scripts' / 'save_mapping_session.sh')
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate.resolve()
+    return None
+
+
+def build_unique_survey_map_name(
+    prefix: str,
+    target_maps_dir: Path,
+    now: datetime | None = None,
+) -> str:
+    """Build a valid, collision-free map bundle directory name."""
+    cleaned = re.sub(r'[^A-Za-z0-9_.-]', '_', (prefix or '').strip()).lstrip('_.-')
+    if not cleaned:
+        cleaned = 'survey'
+    timestamp = (now or datetime.now()).strftime('%Y%m%d_%H%M%S')
+    base = f'{cleaned[:40]}_{timestamp}'
+    candidate = base
+    suffix = 1
+    while (target_maps_dir / candidate).exists():
+        candidate = f'{base}_{suffix}'
+        suffix += 1
+    return candidate
+
+
+def should_save_survey_map(
+    save_new_map: bool,
+    save_map_on_match: bool,
+    match_found: bool,
+) -> bool:
+    """Return True when the survey session should persist a map bundle."""
+    return bool(save_new_map and (not match_found or save_map_on_match))
 
 class SurveyNode(Node):
     def __init__(self):
@@ -48,6 +111,13 @@ class SurveyNode(Node):
         self.declare_parameter('dbscan_eps', 0.3)
         self.declare_parameter('dbscan_min_samples', 4)
         self.declare_parameter('target_region_radius', 0.5)
+        self.declare_parameter('save_new_map', True)
+        self.declare_parameter('save_map_on_match', False)
+        self.declare_parameter('map_name_prefix', 'survey')
+        self.declare_parameter('save_map_script', '~/frogbot2026/scripts/save_mapping_session.sh')
+        self.declare_parameter('pre_save_settle_delay', 2.5)
+        self.declare_parameter('save_map_timeout', 180.0)
+        self.declare_parameter('max_return_home_retries', 5)
         
         self.max_radius = self.get_parameter('max_radius').value
         self.threshold_x = self.get_parameter('threshold_x').value
@@ -72,6 +142,13 @@ class SurveyNode(Node):
         self.dbscan_eps = self.get_parameter('dbscan_eps').value
         self.dbscan_min_samples = self.get_parameter('dbscan_min_samples').value
         self.target_region_radius = self.get_parameter('target_region_radius').value
+        self.save_new_map = bool(self.get_parameter('save_new_map').value)
+        self.save_map_on_match = bool(self.get_parameter('save_map_on_match').value)
+        self.map_name_prefix = str(self.get_parameter('map_name_prefix').value)
+        self.save_map_script = str(self.get_parameter('save_map_script').value)
+        self.pre_save_settle_delay = float(self.get_parameter('pre_save_settle_delay').value)
+        self.save_map_timeout = float(self.get_parameter('save_map_timeout').value)
+        self.max_return_home_retries = int(self.get_parameter('max_return_home_retries').value)
         
         self.state = 'Autonomous_Exploration'
         self.nav_to_pose_client = ActionClient(self, NavigateToPose, self.nav_to_pose_action)
@@ -101,6 +178,16 @@ class SurveyNode(Node):
         self.match_found = False
         self.matched_map_name = "None"
         self.target_region_center = None
+        self.return_home_retries = 0
+        self.save_ready_time = None
+        self.save_in_progress = False
+        self.save_completed = False
+        self.save_thread = None
+        self.shutdown_requested = False
+        self.map_saved = False
+        self.saved_map_name = "None"
+        self.saved_map_dir = "None"
+        self.map_save_status = "not_run"
         
         # Map database discovery
         self.maps_tested = []
@@ -428,12 +515,107 @@ class SurveyNode(Node):
         self.get_logger().info(f"Nav goal finished with status: {result.status}")
         
         if self.state == 'Return_To_Home' and result.status == GoalStatus.STATUS_SUCCEEDED:
-            self.get_logger().info("Successfully returned home. Shutting down system.")
-            self.generate_summary()
-            sys.exit(0)
+            self.get_logger().info("Successfully returned home.")
+            self._begin_completion()
         elif self.state == 'Return_To_Home':
-            self.get_logger().error("Failed to return home. Path might be blocked. Will retry shortly.")
-            self.retry_home_time = self.get_clock().now().nanoseconds + 2e9 # 2 seconds delay
+            self.return_home_retries += 1
+            if self.max_return_home_retries > 0 and self.return_home_retries >= self.max_return_home_retries:
+                self.get_logger().error(
+                    f"Failed to return home after {self.return_home_retries} attempts. "
+                    "Proceeding to finalize and save map at current position."
+                )
+                self._begin_completion()
+            else:
+                self.get_logger().error("Failed to return home. Path might be blocked. Will retry shortly.")
+                self.retry_home_time = self.get_clock().now().nanoseconds + int(2e9) # 2 seconds delay
+
+    def _begin_completion(self):
+        if should_save_survey_map(self.save_new_map, self.save_map_on_match, self.match_found):
+            self.state = 'Saving_Map'
+            settle_ns = int(max(0.0, float(self.pre_save_settle_delay)) * 1e9)
+            self.save_ready_time = self.get_clock().now().nanoseconds + settle_ns
+            self.get_logger().info(
+                f"Transitioning to Saving_Map (settling for {self.pre_save_settle_delay:.1f}s before saving map bundle)."
+            )
+        else:
+            self.map_save_status = "skipped_match_found" if self.match_found else "skipped_disabled"
+            self.get_logger().info(
+                f"Skipping map save ({self.map_save_status}). Writing summary and shutting down."
+            )
+            self.generate_summary()
+            self.shutdown_requested = True
+
+    def _run_map_save(self):
+        try:
+            script_path = resolve_save_script_path(self.save_map_script)
+            if script_path is None:
+                self.map_save_status = "failed_script_not_found"
+                self.get_logger().error(
+                    f"Cannot save survey map: save script not found (configured: '{self.save_map_script}')"
+                )
+                return
+
+            runtime_root = resolve_runtime_root_from_db(
+                self.map_database_dir,
+                os.environ.get("FYP_RUNTIME_ROOT"),
+            )
+            indoor_maps_dir = runtime_root / "maps" / "indoor"
+            indoor_maps_dir.mkdir(parents=True, exist_ok=True)
+            map_name = build_unique_survey_map_name(self.map_name_prefix, indoor_maps_dir)
+            bundle_dir = indoor_maps_dir / map_name
+            self.saved_map_name = map_name
+            self.saved_map_dir = str(bundle_dir)
+
+            cmd = [
+                "bash",
+                str(script_path),
+                map_name,
+                "--runtime-root",
+                str(runtime_root),
+            ]
+            self.get_logger().info(f"Saving survey map bundle '{map_name}' via: {' '.join(cmd)}")
+            result = subprocess.run(
+                cmd,
+                check=False,
+                timeout=float(self.save_map_timeout),
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
+            output = (result.stdout or "").strip()
+            if output:
+                for line in output.splitlines():
+                    self.get_logger().info(f"[save_mapping_session] {line}")
+
+            if result.returncode == 0:
+                self.map_saved = True
+                self.map_save_status = "success"
+                self.get_logger().info(f"Map bundle saved and verified at {bundle_dir}")
+            elif result.returncode == 3:
+                self.map_saved = (bundle_dir / "manifest.yaml").is_file()
+                self.map_save_status = "saved_consistency_warning"
+                self.get_logger().warn(
+                    f"Map files saved to {bundle_dir}, but consistency_ok=false "
+                    "(check manifest.yaml / alignment_report.yaml)."
+                )
+            else:
+                self.map_saved = False
+                self.map_save_status = f"failed_rc_{result.returncode}"
+                self.get_logger().error(
+                    f"Map save script exited with code {result.returncode} for bundle {bundle_dir}"
+                )
+        except subprocess.TimeoutExpired:
+            self.map_saved = False
+            self.map_save_status = "failed_timeout"
+            self.get_logger().error(
+                f"Map save script timed out after {self.save_map_timeout:.1f}s"
+            )
+        except Exception as exc:
+            self.map_saved = False
+            self.map_save_status = "failed_exception"
+            self.get_logger().error(f"Unexpected error while saving survey map: {exc}")
+        finally:
+            self.save_completed = True
 
     def generate_summary(self):
         log_dir = os.environ.get('FYP_LOG_SESSION_DIR', '/tmp')
@@ -446,6 +628,10 @@ class SurveyNode(Node):
             f.write(f"Distance Traveled: {self.distance_traveled:.2f} meters\n")
             f.write(f"Match Found: {self.match_found}\n")
             f.write(f"Matched Map Name: {self.matched_map_name}\n")
+            f.write(f"Map Saved: {self.map_saved}\n")
+            f.write(f"Map Save Status: {self.map_save_status}\n")
+            f.write(f"Saved Map Name: {self.saved_map_name}\n")
+            f.write(f"Saved Map Path: {self.saved_map_dir}\n")
             f.write("===========================\n")
         self.get_logger().info(f"Summary written to {summary_file}")
 
@@ -547,6 +733,9 @@ class SurveyNode(Node):
 
 
     def state_machine_loop(self):
+        if self.shutdown_requested:
+            raise SystemExit(0)
+
         current_x, current_y = self.get_current_pose()
         if current_x is not None and current_y is not None:
             self.update_distance(current_x, current_y)
@@ -614,14 +803,29 @@ class SurveyNode(Node):
                 goal.pose.orientation.w = 1.0
                 self.send_nav_goal(goal)
 
+        elif self.state == 'Saving_Map':
+            if self.save_completed:
+                self.generate_summary()
+                self.get_logger().info("Survey complete. Shutting down system.")
+                self.shutdown_requested = True
+                raise SystemExit(0)
+            if not self.save_in_progress:
+                if self.save_ready_time is not None and self.get_clock().now().nanoseconds < self.save_ready_time:
+                    return
+                self.save_in_progress = True
+                self.save_thread = threading.Thread(target=self._run_map_save, daemon=False)
+                self.save_thread.start()
+
 def main(args=None):
     rclpy.init(args=args)
     node = SurveyNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, SystemExit):
         pass
     finally:
+        if node.save_thread is not None and node.save_thread.is_alive():
+            node.save_thread.join(timeout=5.0)
         node.destroy_node()
         rclpy.shutdown()
 

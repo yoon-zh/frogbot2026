@@ -15,7 +15,8 @@ from nav2_common.launch import RewrittenYaml
 def generate_launch_description():
     """
     Survey Mode launch file.
-    Starts LIDAR, PGO, Navigation, Localizer, and Survey state machine.
+    Starts LIDAR, FAST-LIO2, PGO (no TF), 2D SLAM (pointcloud_to_laserscan +
+    slam_toolbox + map_saver_server), Navigation, Localizer, and Survey state machine.
     """
 
     bringup_share = get_package_share_directory("bringup")
@@ -57,6 +58,10 @@ def generate_launch_description():
         )
     )
 
+    pgo_slam_config_path = PathJoinSubstitution(
+        [FindPackageShare("pgo"), "config", "pgo_slam.yaml"]
+    )
+
     pgo_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             [
@@ -67,7 +72,7 @@ def generate_launch_description():
         ),
         launch_arguments={
             "params_file": default_master_params_file,
-            "pgo_config": "",
+            "pgo_config": pgo_slam_config_path,
             "extra_params_file": "",
             "use_rviz": "false",
             "rviz_config": "",
@@ -90,6 +95,52 @@ def generate_launch_description():
         parameters=[default_master_params_file],
     )
 
+    pointcloud_to_laserscan_node = launch_ros.actions.Node(
+        package="pointcloud_to_laserscan",
+        executable="pointcloud_to_laserscan_node",
+        name="pointcloud_to_laserscan",
+        output="screen",
+        parameters=[
+            default_master_params_file,
+            os.path.join(
+                bringup_share, "config", "pointcloud_to_laserscan_mapping.yaml"
+            ),
+        ],
+        remappings=[
+            ("cloud_in", "/fastlio2/body_cloud"),
+            ("scan", "/scan"),
+        ],
+    )
+
+    slam_params_file = os.path.join(
+        bringup_share, "config", "slam_toolbox_mapping.yaml"
+    )
+    slam_toolbox_node = launch_ros.actions.Node(
+        package="slam_toolbox",
+        executable="async_slam_toolbox_node",
+        name="slam_toolbox",
+        output="screen",
+        parameters=[slam_params_file],
+    )
+    map_saver_server = launch_ros.actions.Node(
+        package="nav2_map_server",
+        executable="map_saver_server",
+        name="map_saver_server",
+        output="screen",
+        parameters=[{"save_map_timeout": 5000.0}],
+    )
+    lifecycle_manager_mapping = launch_ros.actions.Node(
+        package="nav2_lifecycle_manager",
+        executable="lifecycle_manager",
+        name="lifecycle_manager_mapping",
+        output="screen",
+        parameters=[{"autostart": True, "node_names": ["map_saver_server"]}],
+    )
+    delayed_slam = TimerAction(
+        period=3.0,
+        actions=[slam_toolbox_node, map_saver_server, lifecycle_manager_mapping],
+    )
+
     nav2_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             [
@@ -104,7 +155,7 @@ def generate_launch_description():
         }.items(),
     )
 
-    delayed_nav2 = TimerAction(period=5.0, actions=[nav2_launch])
+    delayed_nav2 = TimerAction(period=6.0, actions=[nav2_launch])
 
     urdf_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
@@ -157,6 +208,8 @@ def generate_launch_description():
             pgo_launch,
             serial_node,
             serial_reader_node,
+            pointcloud_to_laserscan_node,
+            delayed_slam,
             delayed_nav2,
             urdf_launch,
             survey_node,

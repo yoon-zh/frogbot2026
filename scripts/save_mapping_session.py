@@ -31,7 +31,7 @@ from mapping_session_utils import (
 def runtime_root_from_env() -> Path:
     if os.environ.get("FYP_RUNTIME_ROOT"):
         return Path(os.environ["FYP_RUNTIME_ROOT"]).expanduser()
-    return Path.home() / "XJTLU-autonomous-vehicle" / "runtime-data"
+    return Path.home() / "frogbot2026" / "runtime-data"
 
 
 def run_command(command: list[str], *, timeout_s: float | None = None) -> subprocess.CompletedProcess[str]:
@@ -480,7 +480,7 @@ def parse_args() -> argparse.Namespace:
         "--runtime-root",
         type=Path,
         default=runtime_root_from_env(),
-        help="Runtime data root. Defaults to FYP_RUNTIME_ROOT or ~/XJTLU-autonomous-vehicle/runtime-data.",
+        help="Runtime data root. Defaults to FYP_RUNTIME_ROOT or ~/frogbot2026/runtime-data.",
     )
     parser.add_argument("--map-saver-timeout-s", type=float, default=30.0)
     parser.add_argument("--localization-voxel-m", type=float, default=0.10)
