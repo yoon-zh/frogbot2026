@@ -32,7 +32,7 @@
 在 `devlog/YYYY-MM.md`
 
 最新记录：
-- [2026年12月开发日志（移除 ROS 2 启动对 Tailscale 的强依赖）](devlog/2026-12.md)
+- [2026年12月开发日志（FrogBoard 服务器 YAML 配置重构与移除 Tailscale 强依赖）](devlog/2026-12.md)
 - [2026年11月开发日志 (文件提升)](devlog/2026-11.md)
 - [2026年10月开发日志（Frogboard 遥控与 WebRTC 图传）](devlog/2026-10.md)
 
