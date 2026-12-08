@@ -113,10 +113,8 @@ if [ -f "install/setup.bash" ]; then
     source install/setup.bash
 fi
 
-# Source XJTLU Tailscale ROS 2 environment
-if [ -f "$HOME/.ros2_tailscale_env" ]; then
-    source "$HOME/.ros2_tailscale_env"
-fi
+# Use Cyclone DDS with default auto interface discovery (no Tailscale requirement)
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 
 
 # ==========================================
