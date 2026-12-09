@@ -989,12 +989,18 @@ This script runs whenever a terminal is opened in the jetson (including SSH). We
 
 The script is being tracked in [/scripts/.bashrc](/scripts/.bashrc). To set it up in the Jetson:
 
+```bash
+cp ~/frogbot2026/scripts/.bashrc ~/.bashrc
+```
+
+Or to do it manually:
+
 1. Copy the script in [/scripts/.bashrc](/scripts/.bashrc) into your clipboard
 2. Open a terminal in the Jetson (SSH or local are both ok)
 3. Type the following command to open `~/.bashrc` with Vim:
-```bash
-rc
-```
+  ```bash
+  rc
+  ```
 4. After it opens, type `:%d` to delete all contents in the file
 5. Use `Ctrl + V` to paste the new script from your clipboard
 6. Press `Esc`, then `:wq` to write and quit (save and exit)

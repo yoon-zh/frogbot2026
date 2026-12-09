@@ -21,6 +21,11 @@ cd ~/frogbot2026
 
 首次设置 `~/.bashrc`：
 
+```bash
+cp ~/frogbot2026/scripts/.bashrc ~/.bashrc
+```
+
+或者手动改：
 * 将 [/scripts/.bashrc](/scripts/.bashrc) 的内容复制到剪贴板
 * 通过 SSH 连接到 Jetson
 * 运行：
