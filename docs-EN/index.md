@@ -1,6 +1,6 @@
 # XJTLU Autonomous Vehicle Documentation Index
 
-> Last updated: 2026-12-08
+> Last updated: 2026-12-09
 
 ## Core Documentation
 
@@ -12,6 +12,7 @@
 | Contributing guide (EN) | [`../CONTRIBUTING-EN.md`](../CONTRIBUTING-EN.md) |
 | Known issues and current blockers | [known_issues.md](known_issues.md) |
 | Hardware specifications | [hardware_spec.md](hardware_spec.md) |
+| SLAM map bundle organization | [slam_map_organization.md](slam_map_organization.md) |
 | FrogBoard mobile teleoperation & commands | [commands.md#frogboard-mobile-app-controlling](commands.md#frogboard-mobile-app-controlling) |
 | WebRTC camera stream setup (go2rtc) | [`../scripts/camera_stream/README.md`](../scripts/camera_stream/README.md) |
 

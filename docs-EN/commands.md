@@ -398,6 +398,8 @@ python3 scripts/data_collection/bag_to_tum.py   ~/frogbot2026/runtime-data/bags/
 
 ## 8. Map Saving
 
+See [slam_map_organization.md](slam_map_organization.md) for the complete file-by-file specification, schemas, and validation gates of saved indoor map bundles.
+
 ```bash
 # Stop the vehicle, then generate and validate the full indoor map bundle
 scripts/save_mapping_session.sh <map_name>
@@ -821,15 +823,8 @@ Notes:
 
 ## Huggingface
 
-To upload rosbags into Huggingface:
+### First-Time Setup (Jetson or Personal Computer)
 
-```bash
-hf upload frogcar/rtk-data-2026-surf ./runtime-data --repo-type dataset
-```
-
-To clone into your own computer:
-
-1. First-time setup
 ```bash
 pip install -U "huggingface_hub[cli]"
 export HF_ENDPOINT=https://hf-mirror.com
@@ -838,7 +833,52 @@ hf auth login
 
 When logging in, use our organization's access token.
 
-2. Clone the repo:
+### SLAM Maps (`frogcar/slam-data`)
+
+Saved indoor map bundles under `~/frogbot2026/runtime-data/maps/indoor/` can be synced to `https://huggingface.co/datasets/frogcar/slam-data` using `make` shortcuts (backed by [`scripts/upload_slam_maps.py`](../scripts/upload_slam_maps.py), which tracks uploaded fingerprints in `runtime-data/maps/.hf_upload_state.json`):
+
+```bash
+# Inspect HF CLI login status and local bundle sync state (new / modified / up-to-date)
+make maps-status
+
+# Push all new or modified map bundles (incremental, resumable per bundle)
+make maps-push
+
+# Push a single map bundle with a custom commit message
+make maps-push MAP=<map_name> MSG="Add indoor map <map_name>"
+
+# Preview upload commands without sending data
+make maps-push DRY_RUN=1
+
+# Upload only bundles with consistency_ok=true
+make maps-push VALID_ONLY=1
+
+# Force re-upload or run a single-commit full-directory upload (`hf upload frogcar/slam-data . --repo-type=dataset`)
+make maps-push FORCE=1
+make maps-push ALL=1 FORCE=1
+
+# Download maps from frogcar/slam-data into runtime-data/maps/indoor/
+make maps-pull
+make maps-pull MAP=<map_name>
+```
+
+Equivalent direct commands (from `~/frogbot2026/runtime-data/maps/indoor` for raw `hf`):
+
+```bash
+python3 scripts/upload_slam_maps.py push
+hf upload frogcar/slam-data . --repo-type=dataset
+```
+
+### RTK Rosbags (`frogcar/rtk-data-2026-surf`)
+
+To upload rosbags into Huggingface:
+
+```bash
+hf upload frogcar/rtk-data-2026-surf ./runtime-data --repo-type dataset
+```
+
+To clone into your own computer:
+
 ```bash
 hf download frogcar/rtk-data-2026-surf --repo-type dataset --local-dir ./rtk-data-2026-surf
 ```
