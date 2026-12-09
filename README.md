@@ -2,6 +2,8 @@
 
 ROS 2 Humble repository for the XJTLU autonomous vehicle platform.
 
+Hello xd
+
 ![assets/2026-11-04_Frogbot Navigation.gif](assets/2026-11-04_FrogbotNavigation.gif)
 
 - Indoor & outdoor navigation
