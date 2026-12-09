@@ -64,7 +64,7 @@ alias alert='notify-send --urgency=low -i "$([ $? = 0 ] && echo terminal || echo
 alias rc='vi ~/.bashrc'
 alias s1='source ~/.bashrc'
 alias gs='git status'
-alias cw='cd ~/XJTLU-autonomous-vehicle/'
+alias cw='cd ~/frogbot2026/'
 alias ss="source /opt/ros/humble/setup.bash; if [ -f install/setup.bash ]; then source install/setup.bash; echo 'ROS 2 Humble and Workspace sourced!'; else echo 'ROS 2 Humble sourced. No install/setup.bash found.'; fi"
 
 if [ -f ~/.bash_aliases ]; then
@@ -106,7 +106,7 @@ if [ -f /opt/ros/humble/setup.bash ]; then
 fi
 
 # Navigate to the workspace securely
-cd ~/XJTLU-autonomous-vehicle/ || echo "Warning: Workspace ~/XJTLU-autonomous-vehicle/ not found!"
+cd ~/frogbot2026/ || echo "Warning: Workspace ~/frogbot2026/ not found!"
 
 # Source local workspace if built
 if [ -f "install/setup.bash" ]; then
