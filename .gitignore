@@ -9,6 +9,7 @@ __pycache__/
 *.pyo
 *.egg-info/
 .eggs/
+.pytest_cache/
 
 # IDE
 .vscode/
