@@ -860,6 +860,14 @@ make maps-push ALL=1 FORCE=1
 # Download maps from frogcar/slam-data into runtime-data/maps/indoor/
 make maps-pull
 make maps-pull MAP=<map_name>
+
+# Delete a specific local map bundle (with confirmation prompt)
+make maps-delete MAP=<map_name>
+
+# Delete without confirmation, preview first, or delete both locally and on frogcar/slam-data
+make maps-delete MAP=<map_name> YES=1
+make maps-delete MAP=<map_name> DRY_RUN=1
+make maps-delete MAP=<map_name> REMOTE=1
 ```
 
 Equivalent direct commands (from `~/frogbot2026/runtime-data/maps/indoor` for raw `hf`):

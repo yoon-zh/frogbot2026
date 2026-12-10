@@ -312,6 +312,34 @@ def build_pull_command(
     return cmd
 
 
+def delete_remote_bundle(
+    repo_id: str,
+    map_name: str,
+    commit_message: str,
+    env: dict[str, str],
+) -> tuple[bool, str]:
+    """Delete a map bundle folder from a Hugging Face dataset repository."""
+    try:
+        from huggingface_hub import HfApi
+    except ImportError:
+        return (
+            False,
+            'huggingface_hub Python package not installed; install via: pip install -U "huggingface_hub[cli]"',
+        )
+
+    try:
+        api = HfApi(endpoint=env["HF_ENDPOINT"])
+        api.delete_folder(
+            path_in_repo=map_name,
+            repo_id=repo_id,
+            repo_type="dataset",
+            commit_message=commit_message,
+        )
+        return True, "deleted"
+    except Exception as exc:  # noqa: BLE001 - surface Hugging Face API/network errors cleanly
+        return False, str(exc)
+
+
 def _record_bundle_uploaded(
     repo_state: dict[str, Any],
     bundle: MapBundleInfo,
@@ -558,6 +586,118 @@ def cmd_pull(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_delete(args: argparse.Namespace) -> int:
+    """Handle the `delete` subcommand."""
+    runtime_root = args.runtime_root.expanduser().resolve()
+    maps_dir = indoor_maps_dir(runtime_root)
+    state_path = state_file_path(runtime_root)
+    hf_bin = resolve_hf_binary()
+    env = build_hf_env(args.hf_endpoint, hf_bin)
+
+    state = load_upload_state(state_path)
+    repos = state.setdefault("repos", {})
+    repo_state = repos.setdefault(args.repo_id, {})
+
+    raw_name = args.map or args.map_name_pos
+    if not raw_name:
+        _print_bundle_table(discover_bundles(maps_dir), repo_state)
+        print(
+            "\nUsage: make maps-delete MAP=<map_name> [YES=1] [REMOTE=1] [DRY_RUN=1]",
+            file=sys.stderr,
+        )
+        return 2
+
+    try:
+        map_name = _validate_map_arg(raw_name)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+    target_dir = maps_dir / map_name
+    if target_dir.is_symlink():
+        print(f"Error: refusing to delete symlinked map path: {target_dir}", file=sys.stderr)
+        return 2
+    if target_dir.exists() and target_dir.resolve().parent != maps_dir.resolve():
+        print(f"Error: resolved target escapes maps directory: {target_dir}", file=sys.stderr)
+        return 2
+
+    local_exists = target_dir.is_dir()
+    if not local_exists and not args.remote:
+        print(f"Error: map bundle not found: {target_dir}", file=sys.stderr)
+        available = discover_bundles(maps_dir)
+        if available:
+            print()
+            _print_bundle_table(available, repo_state)
+        return 2
+
+    bundle = inspect_bundle(target_dir) if local_exists else None
+    sync_status = bundle_sync_status(bundle, repo_state) if bundle is not None else "missing-local"
+
+    if bundle is not None:
+        print(f"Map bundle:  {bundle.name}")
+        print(f"Local path:  {bundle.path}")
+        print(f"Contents:    {bundle.file_count} files ({format_bytes(bundle.total_bytes)})")
+        print(f"Health/Sync: {_bundle_health_label(bundle)} / {sync_status}")
+        if not args.remote and sync_status in {"up-to-date", "modified"}:
+            print(
+                f"Note: deleting only the local copy; use --remote / REMOTE=1 to also delete it from {args.repo_id}."
+            )
+    else:
+        print(f"Map bundle:  {map_name} (not present locally under {maps_dir})")
+
+    if args.remote:
+        print(
+            f"Remote:      will delete '{map_name}/' from dataset {args.repo_id} (HF_ENDPOINT={env['HF_ENDPOINT']})"
+        )
+
+    commit_msg = args.message or f"Delete SLAM map bundle: {map_name}"
+
+    if args.dry_run:
+        if local_exists:
+            print(f"[dry-run] Would delete local directory: {target_dir}")
+        if args.remote:
+            print(
+                f"[dry-run] Would delete remote folder '{map_name}/' from dataset "
+                f"'{args.repo_id}' (commit: \"{commit_msg}\")"
+            )
+        return 0
+
+    if not args.yes:
+        try:
+            answer = input("Proceed with deletion? [y/N]: ")
+        except (EOFError, KeyboardInterrupt):
+            print("\nAborted.")
+            return 0
+        if answer.strip().lower() not in {"y", "yes"}:
+            print("Aborted.")
+            return 0
+
+    if args.remote:
+        ready_hf = _require_hf_ready(hf_bin, env)
+        if not ready_hf:
+            return 1
+        ok, msg = delete_remote_bundle(args.repo_id, map_name, commit_msg, env)
+        if not ok:
+            print(
+                f"Error: failed to delete remote map '{map_name}' from {args.repo_id}: {msg}",
+                file=sys.stderr,
+            )
+            return 1
+        print(
+            f"Deleted remote folder '{map_name}/' from https://huggingface.co/datasets/{args.repo_id}/tree/main"
+        )
+
+    if local_exists:
+        shutil.rmtree(target_dir)
+        print(f"Deleted local map bundle: {target_dir}")
+
+    if map_name in repo_state:
+        del repo_state[map_name]
+        save_upload_state(state_path, state)
+
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the CLI argument parser for upload_slam_maps.py."""
     default_repo = os.environ.get("HF_SLAM_REPO", "").strip() or DEFAULT_REPO_ID
@@ -617,6 +757,36 @@ def build_parser() -> argparse.ArgumentParser:
     pull_parser.add_argument("--map", default="", help="Download only the specified map bundle name.")
     pull_parser.add_argument("--dry-run", action="store_true", help="Preview command without downloading.")
 
+    delete_parser = subparsers.add_parser(
+        "delete",
+        parents=[common],
+        help="Delete a specific saved indoor map bundle locally (and optionally on Hugging Face).",
+    )
+    delete_parser.add_argument(
+        "map_name_pos",
+        nargs="?",
+        default="",
+        help="Map bundle name to delete (alternative to --map).",
+    )
+    delete_parser.add_argument("--map", default="", help="Map bundle name to delete.")
+    delete_parser.add_argument(
+        "--remote",
+        action="store_true",
+        help="Also delete the map folder from the Hugging Face dataset repository.",
+    )
+    delete_parser.add_argument(
+        "--message",
+        "-m",
+        default="",
+        help="Custom commit message when deleting from Hugging Face (--remote).",
+    )
+    delete_parser.add_argument("--yes", "-y", action="store_true", help="Skip confirmation prompt.")
+    delete_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview what would be deleted without removing files.",
+    )
+
     return parser
 
 
@@ -629,6 +799,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_push(args)
     if args.command == "pull":
         return cmd_pull(args)
+    if args.command == "delete":
+        return cmd_delete(args)
     parser.error(f"Unknown command: {args.command}")
     return 2
 

@@ -280,6 +280,169 @@ def test_preflight_errors_missing_hf_and_unauthenticated(tmp_path, monkeypatch, 
     assert "not logged in" in capsys.readouterr().err
 
 
+def test_delete_local_map_with_yes_and_state_cleanup(tmp_path):
+    bad_bundle = _make_bundle(tmp_path, "bad_survey", consistency_ok=False)
+    keep_bundle = _make_bundle(tmp_path, "good_survey", consistency_ok=True)
+    state_path = tmp_path / "maps" / ".hf_upload_state.json"
+    upload_slam_maps.save_upload_state(
+        state_path,
+        {
+            "schema_version": 1,
+            "repos": {
+                "frogcar/slam-data": {
+                    "bad_survey": {"fingerprint": "fp-bad"},
+                    "good_survey": {"fingerprint": "fp-good"},
+                }
+            },
+        },
+    )
+
+    rc = upload_slam_maps.main(
+        ["delete", "--runtime-root", str(tmp_path), "--map", "bad_survey", "--yes"]
+    )
+    assert rc == 0
+    assert not bad_bundle.exists()
+    assert keep_bundle.is_dir()
+
+    state = upload_slam_maps.load_upload_state(state_path)
+    repo_state = state["repos"]["frogcar/slam-data"]
+    assert "bad_survey" not in repo_state
+    assert "good_survey" in repo_state
+
+    # Positional map argument form also works
+    rc_pos = upload_slam_maps.main(
+        ["delete", "good_survey", "--runtime-root", str(tmp_path), "--yes"]
+    )
+    assert rc_pos == 0
+    assert not keep_bundle.exists()
+    state_after = upload_slam_maps.load_upload_state(state_path)
+    assert state_after["repos"]["frogcar/slam-data"] == {}
+
+
+def test_delete_interactive_confirmation(tmp_path, monkeypatch):
+    bundle = _make_bundle(tmp_path, "survey_temp", consistency_ok=True)
+
+    monkeypatch.setattr("builtins.input", lambda _prompt: "n")
+    rc_abort = upload_slam_maps.main(
+        ["delete", "--runtime-root", str(tmp_path), "--map", "survey_temp"]
+    )
+    assert rc_abort == 0
+    assert bundle.is_dir()
+
+    monkeypatch.setattr("builtins.input", lambda _prompt: "y")
+    rc_confirm = upload_slam_maps.main(
+        ["delete", "--runtime-root", str(tmp_path), "--map", "survey_temp"]
+    )
+    assert rc_confirm == 0
+    assert not bundle.exists()
+
+
+def test_delete_dry_run_preserves_files_and_state(tmp_path, capsys):
+    bundle = _make_bundle(tmp_path, "survey_keep", consistency_ok=True)
+    state_path = tmp_path / "maps" / ".hf_upload_state.json"
+    upload_slam_maps.save_upload_state(
+        state_path,
+        {
+            "schema_version": 1,
+            "repos": {"frogcar/slam-data": {"survey_keep": {"fingerprint": "fp-keep"}}},
+        },
+    )
+
+    rc = upload_slam_maps.main(
+        ["delete", "--runtime-root", str(tmp_path), "--map", "survey_keep", "--dry-run", "--remote"]
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "[dry-run] Would delete local directory:" in out
+    assert "[dry-run] Would delete remote folder 'survey_keep/'" in out
+    assert bundle.is_dir()
+    state = upload_slam_maps.load_upload_state(state_path)
+    assert "survey_keep" in state["repos"]["frogcar/slam-data"]
+
+
+def test_delete_validation_and_missing_map(tmp_path, capsys):
+    _make_bundle(tmp_path, "existing_map", consistency_ok=True)
+
+    rc_no_name = upload_slam_maps.main(["delete", "--runtime-root", str(tmp_path)])
+    assert rc_no_name == 2
+    captured = capsys.readouterr()
+    assert "existing_map" in captured.out
+    assert "Usage:" in captured.err
+
+    rc_missing = upload_slam_maps.main(
+        ["delete", "--runtime-root", str(tmp_path), "--map", "does_not_exist", "--yes"]
+    )
+    assert rc_missing == 2
+    assert "not found" in capsys.readouterr().err
+
+    for bad_name in ("../maps", "a/b"):
+        rc_bad = upload_slam_maps.main(
+            ["delete", "--runtime-root", str(tmp_path), "--map", bad_name, "--yes"]
+        )
+        assert rc_bad == 2
+        assert "Invalid map name" in capsys.readouterr().err
+
+
+def test_delete_remote_success_failure_and_remote_only(tmp_path, monkeypatch):
+    bundle = _make_bundle(tmp_path, "survey_remote", consistency_ok=True)
+    state_path = tmp_path / "maps" / ".hf_upload_state.json"
+    upload_slam_maps.save_upload_state(
+        state_path,
+        {
+            "schema_version": 1,
+            "repos": {"frogcar/slam-data": {"survey_remote": {"fingerprint": "fp-r"}}},
+        },
+    )
+
+    monkeypatch.setattr(upload_slam_maps, "resolve_hf_binary", lambda: "/usr/local/bin/hf")
+    monkeypatch.setattr(upload_slam_maps, "check_hf_auth", lambda *_a: (True, "frogcar"))
+
+    # Remote failure preserves local directory and state
+    monkeypatch.setattr(
+        upload_slam_maps, "delete_remote_bundle", lambda *_a: (False, "500 Server Error")
+    )
+    rc_fail = upload_slam_maps.main(
+        ["delete", "--runtime-root", str(tmp_path), "--map", "survey_remote", "--remote", "--yes"]
+    )
+    assert rc_fail == 1
+    assert bundle.is_dir()
+    assert "survey_remote" in upload_slam_maps.load_upload_state(state_path)["repos"]["frogcar/slam-data"]
+
+    # Remote success deletes both remote and local, plus clears state
+    remote_calls: list[tuple[str, str, str]] = []
+
+    def fake_delete_remote(repo_id, map_name, commit_msg, _env):
+        remote_calls.append((repo_id, map_name, commit_msg))
+        return True, "deleted"
+
+    monkeypatch.setattr(upload_slam_maps, "delete_remote_bundle", fake_delete_remote)
+    rc_ok = upload_slam_maps.main(
+        [
+            "delete",
+            "--runtime-root",
+            str(tmp_path),
+            "--map",
+            "survey_remote",
+            "--remote",
+            "--message",
+            "Remove bad survey",
+            "--yes",
+        ]
+    )
+    assert rc_ok == 0
+    assert remote_calls == [("frogcar/slam-data", "survey_remote", "Remove bad survey")]
+    assert not bundle.exists()
+    assert "survey_remote" not in upload_slam_maps.load_upload_state(state_path)["repos"]["frogcar/slam-data"]
+
+    # Remote-only delete when local directory does not exist
+    remote_calls.clear()
+    rc_remote_only = upload_slam_maps.main(
+        ["delete", "--runtime-root", str(tmp_path), "--map", "only_on_hf", "--remote", "--yes"]
+    )
+    assert rc_remote_only == 0
+    assert remote_calls == [("frogcar/slam-data", "only_on_hf", "Delete SLAM map bundle: only_on_hf")]
+
+
 def test_makefile_contains_maps_targets():
     makefile_path = Path(__file__).resolve().parent.parent / "Makefile"
     text = makefile_path.read_text(encoding="utf-8")
@@ -287,10 +450,12 @@ def test_makefile_contains_maps_targets():
     assert "maps-status" in text
     assert "maps-push" in text
     assert "maps-pull" in text
+    assert "maps-delete" in text
     assert "scripts/upload_slam_maps.py status" in text
     assert "scripts/upload_slam_maps.py push" in text
     assert "scripts/upload_slam_maps.py pull" in text
-    for target in ("maps-status:", "maps-push:", "maps-pull:"):
+    assert "scripts/upload_slam_maps.py delete" in text
+    for target in ("maps-status:", "maps-push:", "maps-pull:", "maps-delete:"):
         idx = text.index(target)
         after = text[idx:].splitlines()[1]
         assert after.startswith("\t"), f"Recipe for {target} must be tab-indented"

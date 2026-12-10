@@ -192,6 +192,10 @@ make maps-push ALL=1 FORCE=1
 
 # Download maps from frogcar/slam-data into runtime-data/maps/indoor/
 make maps-pull
+
+# Delete an unwanted local map bundle (pass REMOTE=1 to also remove it from frogcar/slam-data)
+make maps-delete MAP=<map_name>
+make maps-delete MAP=<map_name> REMOTE=1
 ```
 
 See [commands.md#huggingface](commands.md#huggingface) for first-time `hf auth login` setup and all `make maps-*` flags.
