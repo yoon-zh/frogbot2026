@@ -14,7 +14,7 @@ POST_COLLISION_KILL_PATTERN := '[p]ost_collision_cmd_conditioner(\\.py)?'
 PRIOR_MAP_TF_KILL_PATTERN := '[p]rior_map_tf_authority(\\.py)?'
 KILL_PATTERN := '[l]aunch_with_logs.sh|[r]os2 launch|[m]onitor_corridor_status(\.py)?|[r]os2 bag|[r]viz2|[f]oxglove_bridge|[f]oxglove_navigation_adapter_node|[l]ivox_ros_driver2_node|[l]io_node|[l]ocalizer_node|[i]nitialpose_relocalize_bridge(\\.py)?|[n]av2_cloud_retime(\\.py)?|[l]ocalization_cmd_gate(\\.py)?|[c]ollision_monitor|[i]ndoor_navigation_manager_node|[p]go_node|[r]tk_fgo_node|[r]tk_map_odom_corrector|[s]erial_twistctl_node|[s]erial_reader_node|[n]mea_serial_driver|[u]m982_rtk_node|[p]lanner_server|[c]ontroller_server|[b]ehavior_server|[b]t_navigator|[s]moother_server|[v]elocity_smoother|[l]ifecycle_manager|[w]aypoint_follower|[m]ap_server|[a]mcl|[c]omponent_container(_mt)?|[g]ps_route_runner|[g]ps_global_aligner|[g]ps_anchor_localizer|[r]oute_server|[g]oal_manager_node|[r]obot_state_publisher|[j]oint_state_publisher|[p]ointcloud_to_laserscan|[a]sync_slam_toolbox_node|[m]ap_saver_server|[f]rc_health_aggregator|[f]rc_event_marker|[f]rc_risk_pipeline|[f]rc_memory_manager|[f]rc_trial_runner|[s]urvey_node'
 
-.PHONY: setup build build-% launch-% kill kill-runtime kill-phones clean ntrip-% frc-daily maps-status maps-push maps-pull maps-delete test test-frogboard build-firmware
+.PHONY: setup build build-% launch-% kill kill-runtime kill-phones clean ntrip-% frc-daily maps-status maps-push maps-pull maps-delete maps-rename test test-frogboard build-firmware
 
 # ==============================================================================
 # Auto-complete Helpers (Empty targets to trick bash/zsh tab-completion)
@@ -132,6 +132,7 @@ ntrip-%:
 #   make maps-push [MAP=<map_name>] [MSG="<commit message>"] [DRY_RUN=1] [FORCE=1] [VALID_ONLY=1] [ALL=1]
 #   make maps-pull [MAP=<map_name>] [DRY_RUN=1]
 #   make maps-delete MAP=<map_name> [YES=1] [REMOTE=1] [MSG="<commit message>"] [DRY_RUN=1]
+#   make maps-rename OLD=<old_name> NEW=<new_name> [REMOTE=1] [MSG="<commit message>"] [DRY_RUN=1]
 maps-status:
 	@python3 scripts/upload_slam_maps.py status \
 		$(if $(REPO),--repo-id "$(REPO)")
@@ -159,6 +160,15 @@ maps-delete:
 		$(if $(REMOTE),--remote) \
 		$(if $(DRY_RUN),--dry-run) \
 		$(if $(YES),--yes) \
+		$(if $(REPO),--repo-id "$(REPO)")
+
+maps-rename:
+	@python3 scripts/upload_slam_maps.py rename \
+		$(if $(or $(OLD),$(MAP)),--old "$(or $(OLD),$(MAP))") \
+		$(if $(NEW),--new "$(NEW)") \
+		$(if $(MSG),--message "$(MSG)") \
+		$(if $(REMOTE),--remote) \
+		$(if $(DRY_RUN),--dry-run) \
 		$(if $(REPO),--repo-id "$(REPO)")
 
 # ==============================================================================

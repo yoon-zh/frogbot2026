@@ -443,6 +443,251 @@ def test_delete_remote_success_failure_and_remote_only(tmp_path, monkeypatch):
     assert remote_calls == [("frogcar/slam-data", "only_on_hf", "Delete SLAM map bundle: only_on_hf")]
 
 
+def test_rename_local_updates_directory_metadata_and_state(tmp_path):
+    old_name = "survey_20261211_100000"
+    bundle = _make_bundle(tmp_path, old_name, consistency_ok=True)
+    manifest_path = bundle / "manifest.yaml"
+    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    manifest["map_name"] = old_name
+    manifest["processing_outputs"] = {
+        "descriptor_index": {
+            "candidate_count": 10,
+            "file": str((bundle / "localization" / "descriptor_index" / "scan_context.yaml").resolve()),
+        }
+    }
+    manifest_path.write_text(yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8")
+    (bundle / "destinations.yaml").write_text(
+        yaml.safe_dump({"schema_version": 1, "map_id": old_name, "destinations": {"a": {}}}),
+        encoding="utf-8",
+    )
+    (bundle / "regions.yaml").write_text(
+        yaml.safe_dump({"schema_version": 1, "map_id": old_name, "regions": {"r": {}}}),
+        encoding="utf-8",
+    )
+
+    state_path = tmp_path / "maps" / ".hf_upload_state.json"
+    upload_slam_maps.save_upload_state(
+        state_path,
+        {
+            "schema_version": 1,
+            "repos": {"frogcar/slam-data": {old_name: {"fingerprint": "fp-old"}}},
+        },
+    )
+
+    rc = upload_slam_maps.main(
+        ["rename", "--runtime-root", str(tmp_path), "--old", old_name, "--new", "floor_4"]
+    )
+    assert rc == 0
+    assert not bundle.exists()
+
+    new_bundle = tmp_path / "maps" / "indoor" / "floor_4"
+    assert new_bundle.is_dir()
+
+    updated_manifest = yaml.safe_load((new_bundle / "manifest.yaml").read_text(encoding="utf-8"))
+    assert updated_manifest["map_id"] == "floor_4"
+    assert updated_manifest["map_name"] == "floor_4"
+    assert updated_manifest["processing_outputs"]["descriptor_index"]["file"] == str(
+        (new_bundle / "localization" / "descriptor_index" / "scan_context.yaml").resolve()
+    )
+    assert yaml.safe_load((new_bundle / "destinations.yaml").read_text(encoding="utf-8"))["map_id"] == "floor_4"
+    assert yaml.safe_load((new_bundle / "regions.yaml").read_text(encoding="utf-8"))["map_id"] == "floor_4"
+
+    state = upload_slam_maps.load_upload_state(state_path)
+    assert old_name not in state["repos"]["frogcar/slam-data"]
+
+    # Positional argument form also works
+    rc_pos = upload_slam_maps.main(
+        ["rename", "floor_4", "floor_4_west", "--runtime-root", str(tmp_path)]
+    )
+    assert rc_pos == 0
+    assert not new_bundle.exists()
+    west_bundle = tmp_path / "maps" / "indoor" / "floor_4_west"
+    assert west_bundle.is_dir()
+    assert yaml.safe_load((west_bundle / "manifest.yaml").read_text(encoding="utf-8"))["map_id"] == "floor_4_west"
+
+
+def test_rename_dry_run_preserves_everything(tmp_path, capsys):
+    bundle = _make_bundle(tmp_path, "survey_orig", consistency_ok=True)
+    state_path = tmp_path / "maps" / ".hf_upload_state.json"
+    upload_slam_maps.save_upload_state(
+        state_path,
+        {
+            "schema_version": 1,
+            "repos": {"frogcar/slam-data": {"survey_orig": {"fingerprint": "fp-orig"}}},
+        },
+    )
+
+    rc = upload_slam_maps.main(
+        [
+            "rename",
+            "--runtime-root",
+            str(tmp_path),
+            "--old",
+            "survey_orig",
+            "--new",
+            "lobby_main",
+            "--dry-run",
+            "--remote",
+        ]
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "[dry-run] Would rename local directory:" in out
+    assert "[dry-run] Would update map_id/map_name in: manifest.yaml" in out
+    assert "[dry-run] Would upload 'lobby_main/' to 'frogcar/slam-data' and delete 'survey_orig/'" in out
+    assert bundle.is_dir()
+    assert not (tmp_path / "maps" / "indoor" / "lobby_main").exists()
+    assert yaml.safe_load((bundle / "manifest.yaml").read_text(encoding="utf-8"))["map_id"] == "survey_orig"
+    assert "survey_orig" in upload_slam_maps.load_upload_state(state_path)["repos"]["frogcar/slam-data"]
+
+
+def test_rename_validation_errors(tmp_path, capsys):
+    _make_bundle(tmp_path, "map_a", consistency_ok=True)
+    _make_bundle(tmp_path, "map_b", consistency_ok=True)
+
+    # Missing arguments
+    rc_missing_args = upload_slam_maps.main(["rename", "--runtime-root", str(tmp_path)])
+    assert rc_missing_args == 2
+    assert "Usage:" in capsys.readouterr().err
+
+    # Invalid new names (use --new=... so leading '-' is passed as a value rather than an argparse flag)
+    for bad_new in ("bad name", "../evil", "-leading", ".leading"):
+        rc_bad = upload_slam_maps.main(
+            ["rename", "--runtime-root", str(tmp_path), "--old", "map_a", f"--new={bad_new}"]
+        )
+        assert rc_bad == 2
+        assert "Invalid new map name" in capsys.readouterr().err
+
+    # Identical names
+    rc_same = upload_slam_maps.main(
+        ["rename", "--runtime-root", str(tmp_path), "--old", "map_a", "--new", "map_a"]
+    )
+    assert rc_same == 2
+    assert "identical" in capsys.readouterr().err
+
+    # Missing source
+    rc_no_src = upload_slam_maps.main(
+        ["rename", "--runtime-root", str(tmp_path), "--old", "missing_map", "--new", "map_c"]
+    )
+    assert rc_no_src == 2
+    assert "not found" in capsys.readouterr().err
+
+    # Colliding destination
+    rc_exists = upload_slam_maps.main(
+        ["rename", "--runtime-root", str(tmp_path), "--old", "map_a", "--new", "map_b"]
+    )
+    assert rc_exists == 2
+    assert "already exists" in capsys.readouterr().err
+
+
+def test_rename_remote_success_and_error_paths(tmp_path, monkeypatch):
+    state_path = tmp_path / "maps" / ".hf_upload_state.json"
+
+    # 1. Auth failure aborts BEFORE touching local directory
+    bundle_auth = _make_bundle(tmp_path, "auth_fail_map", consistency_ok=True)
+    monkeypatch.setattr(upload_slam_maps, "resolve_hf_binary", lambda: "/usr/local/bin/hf")
+    monkeypatch.setattr(upload_slam_maps, "check_hf_auth", lambda *_a: (False, "Not logged in"))
+    rc_auth = upload_slam_maps.main(
+        ["rename", "--runtime-root", str(tmp_path), "--old", "auth_fail_map", "--new", "new_auth", "--remote"]
+    )
+    assert rc_auth == 1
+    assert bundle_auth.is_dir()
+    assert not (tmp_path / "maps" / "indoor" / "new_auth").exists()
+
+    # 2. Remote upload failure renames locally, does NOT delete old remote
+    _make_bundle(tmp_path, "up_fail_map", consistency_ok=True)
+    monkeypatch.setattr(upload_slam_maps, "check_hf_auth", lambda *_a: (True, "frogcar"))
+    monkeypatch.setattr(
+        upload_slam_maps.subprocess,
+        "run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 1),
+    )
+    delete_calls: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(
+        upload_slam_maps,
+        "delete_remote_bundle",
+        lambda repo, name, msg, _env: delete_calls.append((repo, name, msg)) or (True, "deleted"),
+    )
+    rc_up_fail = upload_slam_maps.main(
+        ["rename", "--runtime-root", str(tmp_path), "--old", "up_fail_map", "--new", "up_fail_new", "--remote"]
+    )
+    assert rc_up_fail == 1
+    assert (tmp_path / "maps" / "indoor" / "up_fail_new").is_dir()
+    assert delete_calls == []
+
+    # 3. Remote delete failure after upload records new_name in state and returns 1
+    _make_bundle(tmp_path, "del_fail_map", consistency_ok=True)
+    upload_slam_maps.save_upload_state(
+        state_path,
+        {"schema_version": 1, "repos": {"frogcar/slam-data": {"del_fail_map": {"fingerprint": "fp-1"}}}},
+    )
+    monkeypatch.setattr(
+        upload_slam_maps.subprocess,
+        "run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0),
+    )
+    monkeypatch.setattr(
+        upload_slam_maps,
+        "delete_remote_bundle",
+        lambda *_a: (False, "500 Server Error"),
+    )
+    rc_del_fail = upload_slam_maps.main(
+        ["rename", "--runtime-root", str(tmp_path), "--old", "del_fail_map", "--new", "del_fail_new", "--remote"]
+    )
+    assert rc_del_fail == 1
+    state_mid = upload_slam_maps.load_upload_state(state_path)["repos"]["frogcar/slam-data"]
+    assert "del_fail_new" in state_mid
+    assert "del_fail_map" in state_mid
+
+    # 4. Full remote rename succeeds
+    _make_bundle(tmp_path, "survey_ok", consistency_ok=True)
+    upload_slam_maps.save_upload_state(
+        state_path,
+        {"schema_version": 1, "repos": {"frogcar/slam-data": {"survey_ok": {"fingerprint": "fp-ok"}}}},
+    )
+    upload_cmds: list[list[str]] = []
+
+    def ok_run(cmd, **_kw):
+        upload_cmds.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    delete_calls.clear()
+    monkeypatch.setattr(upload_slam_maps.subprocess, "run", ok_run)
+    monkeypatch.setattr(
+        upload_slam_maps,
+        "delete_remote_bundle",
+        lambda repo, name, msg, _env: delete_calls.append((repo, name, msg)) or (True, "deleted"),
+    )
+    rc_ok = upload_slam_maps.main(
+        [
+            "rename",
+            "--runtime-root",
+            str(tmp_path),
+            "--old",
+            "survey_ok",
+            "--new",
+            "lab_corridor",
+            "--remote",
+            "--message",
+            "Rename survey to lab_corridor",
+        ]
+    )
+    assert rc_ok == 0
+    assert len(upload_cmds) == 1
+    assert upload_cmds[0][:6] == [
+        "/usr/local/bin/hf",
+        "upload",
+        "frogcar/slam-data",
+        "lab_corridor",
+        "lab_corridor",
+        "--repo-type=dataset",
+    ]
+    assert delete_calls == [("frogcar/slam-data", "survey_ok", "Rename survey to lab_corridor")]
+    final_state = upload_slam_maps.load_upload_state(state_path)["repos"]["frogcar/slam-data"]
+    assert "survey_ok" not in final_state
+    assert "lab_corridor" in final_state
+
+
 def test_makefile_contains_maps_targets():
     makefile_path = Path(__file__).resolve().parent.parent / "Makefile"
     text = makefile_path.read_text(encoding="utf-8")
@@ -451,11 +696,13 @@ def test_makefile_contains_maps_targets():
     assert "maps-push" in text
     assert "maps-pull" in text
     assert "maps-delete" in text
+    assert "maps-rename" in text
     assert "scripts/upload_slam_maps.py status" in text
     assert "scripts/upload_slam_maps.py push" in text
     assert "scripts/upload_slam_maps.py pull" in text
     assert "scripts/upload_slam_maps.py delete" in text
-    for target in ("maps-status:", "maps-push:", "maps-pull:", "maps-delete:"):
+    assert "scripts/upload_slam_maps.py rename" in text
+    for target in ("maps-status:", "maps-push:", "maps-pull:", "maps-delete:", "maps-rename:"):
         idx = text.index(target)
         after = text[idx:].splitlines()[1]
         assert after.startswith("\t"), f"Recipe for {target} must be tab-indented"

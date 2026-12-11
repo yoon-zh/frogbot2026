@@ -868,6 +868,11 @@ make maps-delete MAP=<map_name>
 make maps-delete MAP=<map_name> YES=1
 make maps-delete MAP=<map_name> DRY_RUN=1
 make maps-delete MAP=<map_name> REMOTE=1
+
+# Rename a map bundle (updates directory and map_id/map_name inside manifest.yaml, destinations.yaml, regions.yaml)
+make maps-rename OLD=<old_name> NEW=<new_name>
+make maps-rename OLD=<old_name> NEW=<new_name> DRY_RUN=1
+make maps-rename OLD=<old_name> NEW=<new_name> REMOTE=1
 ```
 
 Equivalent direct commands (from `~/frogbot2026/runtime-data/maps/indoor` for raw `hf`):

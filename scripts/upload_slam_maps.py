@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,7 @@ DEFAULT_HF_ENDPOINT = "https://hf-mirror.com"
 IGNORED_NAMES = {".DS_Store"}
 IGNORED_SUFFIXES = (".tmp", ":Zone.Identifier")
 IGNORED_DIRS = {"__pycache__"}
+MAP_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
 
 @dataclass
@@ -698,6 +700,211 @@ def cmd_delete(args: argparse.Namespace) -> int:
     return 0
 
 
+def _validate_new_map_name(name: str) -> str:
+    cleaned = name.strip()
+    if not MAP_NAME_PATTERN.fullmatch(cleaned):
+        raise ValueError(
+            f"Invalid new map name '{name}': must be 1-64 chars starting with a letter/digit "
+            "and contain only letters, numbers, '.', '_', '-'."
+        )
+    return cleaned
+
+
+def _write_yaml_atomic(path: Path, data: dict[str, Any]) -> None:
+    tmp_path = path.with_name(f"{path.name}.tmp")
+    tmp_path.write_text(
+        yaml.safe_dump(data, sort_keys=False, allow_unicode=True),
+        encoding="utf-8",
+    )
+    tmp_path.replace(path)
+
+
+def update_bundle_metadata_for_rename(
+    bundle_dir: Path,
+    old_name: str,
+    new_name: str,
+) -> list[str]:
+    """Update map_id/map_name inside bundle YAML metadata after renaming the directory."""
+    updated: list[str] = []
+
+    for filename in ("manifest.yaml", "destinations.yaml", "regions.yaml"):
+        file_path = bundle_dir / filename
+        if not file_path.is_file():
+            continue
+        try:
+            data = yaml.safe_load(file_path.read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError) as exc:
+            print(f"Warning: failed to parse {filename}: {exc}", file=sys.stderr)
+            continue
+        if not isinstance(data, dict):
+            print(f"Warning: skipping non-mapping YAML file {filename}", file=sys.stderr)
+            continue
+
+        data["map_id"] = new_name
+        if filename == "manifest.yaml":
+            data["map_name"] = new_name
+            proc = data.get("processing_outputs")
+            if isinstance(proc, dict):
+                desc = proc.get("descriptor_index")
+                if isinstance(desc, dict) and isinstance(desc.get("file"), str):
+                    old_file = desc["file"]
+                    if f"/{old_name}/" in old_file or old_file.endswith("scan_context.yaml"):
+                        desc["file"] = str(
+                            (bundle_dir / "localization" / "descriptor_index" / "scan_context.yaml").resolve()
+                        )
+
+        _write_yaml_atomic(file_path, data)
+        updated.append(filename)
+
+    return updated
+
+
+def cmd_rename(args: argparse.Namespace) -> int:
+    """Handle the `rename` subcommand."""
+    runtime_root = args.runtime_root.expanduser().resolve()
+    maps_dir = indoor_maps_dir(runtime_root)
+    state_path = state_file_path(runtime_root)
+    hf_bin = resolve_hf_binary()
+    env = build_hf_env(args.hf_endpoint, hf_bin)
+
+    state = load_upload_state(state_path)
+    repos = state.setdefault("repos", {})
+    repo_state = repos.setdefault(args.repo_id, {})
+
+    raw_old = args.old or args.old_name_pos
+    raw_new = args.new or args.new_name_pos
+    if not raw_old or not raw_new:
+        _print_bundle_table(discover_bundles(maps_dir), repo_state)
+        print(
+            "\nUsage: make maps-rename OLD=<old_name> NEW=<new_name> [REMOTE=1] [DRY_RUN=1]",
+            file=sys.stderr,
+        )
+        return 2
+
+    try:
+        old_name = _validate_map_arg(raw_old)
+        new_name = _validate_new_map_name(raw_new)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+    if old_name == new_name:
+        print(f"Error: old and new map names are identical ('{old_name}').", file=sys.stderr)
+        return 2
+
+    src_dir = maps_dir / old_name
+    dst_dir = maps_dir / new_name
+    if src_dir.is_symlink() or dst_dir.is_symlink():
+        print("Error: refusing to rename symlinked map paths.", file=sys.stderr)
+        return 2
+    if src_dir.exists() and src_dir.resolve().parent != maps_dir.resolve():
+        print(f"Error: source path escapes maps directory: {src_dir}", file=sys.stderr)
+        return 2
+    if dst_dir.exists() and dst_dir.resolve().parent != maps_dir.resolve():
+        print(f"Error: destination path escapes maps directory: {dst_dir}", file=sys.stderr)
+        return 2
+
+    if not src_dir.is_dir():
+        print(f"Error: map bundle not found: {src_dir}", file=sys.stderr)
+        available = discover_bundles(maps_dir)
+        if available:
+            print()
+            _print_bundle_table(available, repo_state)
+        return 2
+
+    if dst_dir.exists():
+        print(f"Error: target map bundle already exists: {dst_dir}", file=sys.stderr)
+        return 2
+
+    bundle = inspect_bundle(src_dir)
+    sync_status = bundle_sync_status(bundle, repo_state)
+    metadata_files = [f for f in ("manifest.yaml", "destinations.yaml", "regions.yaml") if (src_dir / f).is_file()]
+    commit_msg = args.message or f"Rename SLAM map bundle: {old_name} -> {new_name}"
+
+    print(f"Rename:      {old_name} -> {new_name}")
+    print(f"Source path: {src_dir}")
+    print(f"Target path: {dst_dir}")
+    print(f"Health/Sync: {_bundle_health_label(bundle)} / {sync_status}")
+    if metadata_files:
+        print(f"Metadata:    will update {', '.join(metadata_files)}")
+    if args.remote:
+        print(
+            f"Remote:      will upload '{new_name}/' and delete '{old_name}/' in "
+            f"{args.repo_id} (HF_ENDPOINT={env['HF_ENDPOINT']})"
+        )
+
+    if args.dry_run:
+        print(f"[dry-run] Would rename local directory: {src_dir} -> {dst_dir}")
+        if metadata_files:
+            print(f"[dry-run] Would update map_id/map_name in: {', '.join(metadata_files)}")
+        if args.remote:
+            print(
+                f"[dry-run] Would upload '{new_name}/' to '{args.repo_id}' and delete "
+                f"'{old_name}/' from '{args.repo_id}' (commit: \"{commit_msg}\")"
+            )
+        return 0
+
+    ready_hf: str | None = None
+    if args.remote:
+        ready_hf = _require_hf_ready(hf_bin, env)
+        if not ready_hf:
+            return 1
+
+    src_dir.rename(dst_dir)
+    updated_files = update_bundle_metadata_for_rename(dst_dir, old_name, new_name)
+    print(f"Renamed local map bundle: {src_dir} -> {dst_dir}")
+    if updated_files:
+        print(f"Updated bundle metadata: {', '.join(updated_files)}")
+
+    if args.remote:
+        assert ready_hf is not None
+        cmd = build_push_bundle_command(ready_hf, args.repo_id, new_name, commit_msg)
+        print("+ " + " ".join(cmd), flush=True)
+        result = subprocess.run(cmd, cwd=maps_dir, env=env, check=False)
+        if result.returncode != 0:
+            print(
+                f"Error: failed to upload renamed bundle '{new_name}' (exit code {result.returncode}). "
+                f"Local rename succeeded and remote '{old_name}/' was left untouched.",
+                file=sys.stderr,
+            )
+            return 1
+
+        new_bundle = inspect_bundle(dst_dir)
+        _record_bundle_uploaded(repo_state, new_bundle, commit_msg)
+        save_upload_state(state_path, state)
+
+        ok, msg = delete_remote_bundle(args.repo_id, old_name, commit_msg, env)
+        if not ok:
+            print(
+                f"Error: uploaded '{new_name}/' to {args.repo_id}, but failed to delete remote '{old_name}/': {msg}. "
+                f"Finish cleanup with: make maps-delete MAP={old_name} REMOTE=1",
+                file=sys.stderr,
+            )
+            return 1
+
+        if old_name in repo_state:
+            del repo_state[old_name]
+            save_upload_state(state_path, state)
+
+        print(
+            f"Renamed remote map folder '{old_name}/' -> '{new_name}/' in "
+            f"https://huggingface.co/datasets/{args.repo_id}/tree/main"
+        )
+        return 0
+
+    if old_name in repo_state:
+        del repo_state[old_name]
+        save_upload_state(state_path, state)
+        print(
+            f"Note: '{old_name}' was previously uploaded to {args.repo_id}. "
+            f"Run 'make maps-push MAP={new_name}' to upload the renamed bundle and "
+            f"'make maps-delete MAP={old_name} REMOTE=1' to remove the old remote copy "
+            "(or pass REMOTE=1 when renaming)."
+        )
+
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the CLI argument parser for upload_slam_maps.py."""
     default_repo = os.environ.get("HF_SLAM_REPO", "").strip() or DEFAULT_REPO_ID
@@ -787,6 +994,42 @@ def build_parser() -> argparse.ArgumentParser:
         help="Preview what would be deleted without removing files.",
     )
 
+    rename_parser = subparsers.add_parser(
+        "rename",
+        parents=[common],
+        help="Rename a saved indoor map bundle locally (and optionally on Hugging Face).",
+    )
+    rename_parser.add_argument(
+        "old_name_pos",
+        nargs="?",
+        default="",
+        help="Existing map bundle name (alternative to --old).",
+    )
+    rename_parser.add_argument(
+        "new_name_pos",
+        nargs="?",
+        default="",
+        help="New map bundle name (alternative to --new).",
+    )
+    rename_parser.add_argument("--old", default="", help="Existing map bundle name.")
+    rename_parser.add_argument("--new", default="", help="New map bundle name.")
+    rename_parser.add_argument(
+        "--remote",
+        action="store_true",
+        help="Also rename on Hugging Face by uploading the new folder and deleting the old folder.",
+    )
+    rename_parser.add_argument(
+        "--message",
+        "-m",
+        default="",
+        help="Custom commit message when syncing rename to Hugging Face (--remote).",
+    )
+    rename_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview rename changes without modifying files.",
+    )
+
     return parser
 
 
@@ -801,6 +1044,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_pull(args)
     if args.command == "delete":
         return cmd_delete(args)
+    if args.command == "rename":
+        return cmd_rename(args)
     parser.error(f"Unknown command: {args.command}")
     return 2
 

@@ -196,6 +196,10 @@ make maps-pull
 # Delete an unwanted local map bundle (pass REMOTE=1 to also remove it from frogcar/slam-data)
 make maps-delete MAP=<map_name>
 make maps-delete MAP=<map_name> REMOTE=1
+
+# Rename a map bundle and keep manifest.yaml, destinations.yaml, and regions.yaml in sync (pass REMOTE=1 to sync to Hugging Face)
+make maps-rename OLD=<old_name> NEW=<new_name>
+make maps-rename OLD=<old_name> NEW=<new_name> REMOTE=1
 ```
 
 See [commands.md#huggingface](commands.md#huggingface) for first-time `hf auth login` setup and all `make maps-*` flags.
